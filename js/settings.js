@@ -48,6 +48,7 @@ const applyHiddenSections = () => {
   });
   // Apply DOM order within each column
   _applySectionsOrder();
+  adaaApplyPersonalization();
 };
 
 // Reorder the actual section cards in the DOM to match sectionsOrder
@@ -315,6 +316,7 @@ function updateHeaderAvatar(url) {
 }
 
 function applySettingsLang() {
+  adaaUpdateSettingsLabels();
   const _s = (id, ar, en) => { const el=document.getElementById(id); if(el) el.textContent=lang==='ar'?ar:en; };
   _s('settingsModalTitle',      'الإعدادات',                         'Settings');
   _s('settingsAvatarLabel',     'الصورة الشخصية',                    'Profile Photo');
@@ -405,3 +407,220 @@ const auditLog = (action, detail='') => {
     LS.set('zn_audit', logs.slice(-100)); // keep last 100 actions
   } catch(e) {}
 };
+
+// ── Adaa: personalized setup and optional social identity ──────────
+const ADAA_INTERESTS = [
+  {keys:['habits'], ar:'العادات اليومية', en:'Daily habits'},
+  {keys:['notes'], ar:'الملاحظات', en:'Notes'},
+  {keys:['steps'], ar:'المشي والخطوات', en:'Walking & steps'},
+  {keys:['wpplanner','wplog','exlib','whistory'], ar:'التمارين', en:'Workouts'},
+  {keys:['calories','calcal'], ar:'تتبع الأكل', en:'Food tracking'},
+  {keys:['weight'], ar:'متابعة الوزن', en:'Weight tracking'},
+  {keys:['water'], ar:'شرب الماء', en:'Water intake'}
+];
+const adaaL = (ar,en) => lang==='ar'?ar:en;
+function adaaNode(tag, text, css) {
+  const el=document.createElement(tag);
+  if(text!=null) el.textContent=text;
+  if(css) el.style.cssText=css;
+  return el;
+}
+function adaaButton(text, action, primary=false) {
+  const el=adaaNode('button',text,'font:inherit;font-size:.88rem;font-weight:700;cursor:pointer;padding:.72rem .9rem;border-radius:12px;border:1px solid var(--border);background:'+(primary?'var(--accent);color:var(--accent-fg)':'var(--surface2);color:var(--text)'));
+  el.type='button'; el.addEventListener('click',action); return el;
+}
+function adaaDialog(title) {
+  document.getElementById('adaaFeatureDialog')?.close();
+  document.getElementById('adaaFeatureDialog')?.remove();
+  const d=adaaNode('dialog',null,'width:min(92vw,420px);max-height:85dvh;overflow:auto;margin:auto;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:20px;padding:20px;box-shadow:0 18px 60px #0008;');
+  d.id='adaaFeatureDialog';
+  const head=adaaNode('div',null,'display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px;');
+  const h=adaaNode('h2',title,'font-size:1.22rem;font-weight:800;margin:0;'); h.id='adaaDialogTitle';
+  d.setAttribute('aria-labelledby',h.id);
+  const close=adaaButton(adaaL('إغلاق','Close'),()=>d.close());
+  head.append(h,close); d.append(head);
+  d.addEventListener('close',()=>d.remove(),{once:true});
+  document.body.append(d); d.showModal(); return d;
+}
+function adaaApplyPersonalization() {
+  // Keep Today, Progress and History available; only collapse empty optional tabs.
+  if(!loadCfg('interestSetupDone',false)) return;
+  const workout=document.getElementById('tabWorkout'), notes=document.getElementById('tabNotes');
+  if(workout) workout.style.display=WORKOUT_SECTION_KEYS.every(k=>hiddenSections.includes(k))?'none':'';
+  if(notes) notes.style.display=hiddenSections.includes('notes')?'none':'';
+  if((workout?.classList.contains('active') && workout.style.display==='none') ||
+     (notes?.classList.contains('active') && notes.style.display==='none')) switchTab('today');
+}
+function openInterestSetup(first=false) {
+  const setupOwner=_storageOwner;
+  const d=adaaDialog(adaaL('وش تبي تتابع؟','What would you like to track?'));
+  d.append(adaaNode('p',adaaL('اختر اللي يهمك. تقدر تغير اختياراتك بأي وقت.','Choose what matters to you. Change it anytime.'),'color:var(--text2);font-size:.88rem;margin-bottom:14px;'));
+  const list=adaaNode('div',null,'display:grid;gap:8px;margin-bottom:16px;');
+  const controls=ADAA_INTERESTS.map((g,i)=>{
+    const row=adaaNode('label',null,'display:flex;align-items:center;gap:12px;border:1px solid var(--border);border-radius:12px;padding:13px;cursor:pointer;background:var(--surface2);');
+    const cb=adaaNode('input'); cb.type='checkbox'; cb.style.cssText='width:20px;height:20px;accent-color:var(--accent);';
+    cb.checked=first?i===0:g.keys.some(k=>!hiddenSections.includes(k));
+    row.append(cb,adaaNode('span',adaaL(g.ar,g.en))); list.append(row); return cb;
+  });
+  d.append(list);
+  const status=adaaNode('p','','color:var(--danger);font-size:.8rem;'); status.setAttribute('role','status');
+  d.append(status,adaaButton(adaaL('ابدأ','Continue'),()=>{
+    if(_storageOwner!==setupOwner)return;
+    const chosen=ADAA_INTERESTS.filter((g,i)=>controls[i].checked).flatMap(g=>g.keys);
+    if(!chosen.length){status.textContent=adaaL('اختر اهتمامًا واحدًا على الأقل.','Choose at least one interest.');return;}
+    hiddenSections=Object.keys(SECTIONS).filter(k=>!chosen.includes(k));
+    saveHiddenSections(); saveCfg('interestSetupDone',true);
+    applyHiddenSections(); renderQuickFills();
+    if(TODAY_SECTION_KEYS.every(k=>hiddenSections.includes(k))) switchTab('workout');
+    d.close();
+  },true));
+  if(first) {
+    d.append(adaaButton(adaaL('تخطي الآن','Skip for now'),()=>{if(_storageOwner===setupOwner)saveCfg('interestSetupDone',true);d.close();}));
+    // Closing is also an explicit skip; never force a questionnaire.
+    d.addEventListener('close',()=>{if(_storageOwner===setupOwner&&!loadCfg('interestSetupDone',false))saveCfg('interestSetupDone',true);},{once:true});
+  }
+}
+function adaaSetupEligible() {
+  if(loadCfg('interestSetupDone',false)) return;
+  // Keep existing users' personalized sections untouched.
+  if(LS.get('zn_cfg_hiddenSections',null)!==null || LS.keys('zn_day_').length>0 ||
+     (currentSupaUser && localStorage.getItem('zn_onboarded_'+currentSupaUser.id))) return;
+  return true;
+}
+function maybeAdaaSetup(eligible=adaaSetupEligible()) {
+  if(!eligible||loadCfg('interestSetupDone',false)||document.getElementById('adaaFeatureDialog') || document.getElementById('authModal')?.style.display==='flex')return;
+  openInterestSetup(true);
+}
+function adaaInstallSettings() {
+  const signout=document.getElementById('settingsSignOutBtn');
+  if(!signout || document.getElementById('adaaSettingsActions'))return;
+  const box=adaaNode('div',null,'display:grid;gap:8px;margin:12px 0;');box.id='adaaSettingsActions';
+  const interests=adaaButton(adaaL('تخصيص التطبيق','Customize app'),()=>{closeSettingsModal();openInterestSetup();});
+  interests.id='adaaInterestButton';
+  const profile=adaaButton(adaaL('الملف الاجتماعي','Social profile'),()=>{closeSettingsModal();openSocialProfile();});
+  profile.id='adaaSocialButton';box.append(interests,profile);signout.before(box);
+}
+function adaaUpdateSettingsLabels(){
+  adaaInstallSettings();
+  const i=document.getElementById('adaaInterestButton'),p=document.getElementById('adaaSocialButton');
+  if(i)i.textContent=adaaL('تخصيص التطبيق','Customize app');
+  if(p)p.textContent=adaaL('الملف الاجتماعي','Social profile');
+}
+function adaaInput(label,value,max,container,multi=false) {
+  const wrap=adaaNode('label',null,'display:grid;gap:5px;margin:10px 0;font-size:.84rem;color:var(--text2);');
+  const el=adaaNode(multi?'textarea':'input',null,'width:100%;color:var(--text);background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:11px;font:inherit;box-sizing:border-box;');
+  el.value=value||'';el.maxLength=max;if(multi)el.rows=3;
+  wrap.append(adaaNode('span',label),el);container.append(wrap);return el;
+}
+function adaaAvatar(src,name){
+  const box=adaaNode('div',(name||'?').slice(0,1).toUpperCase(),'width:52px;height:52px;flex-shrink:0;border-radius:50%;background:var(--surface2);display:grid;place-items:center;overflow:hidden;font-size:1.3rem;font-weight:800;');
+  if(/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(src||'')&&src.length<=90000){
+    const img=adaaNode('img',null,'width:100%;height:100%;object-fit:cover;');img.src=src;img.alt='';box.replaceChildren(img);
+  }return box;
+}
+async function adaaPhoto(file){
+  if(!file || !['image/jpeg','image/png','image/webp'].includes(file.type) || file.size>8*1024*1024)throw Error('invalid photo');
+  const url=URL.createObjectURL(file);
+  try{
+    const img=new Image();img.src=url;await img.decode();
+    const c=document.createElement('canvas');c.width=160;c.height=160;
+    const size=Math.min(img.width,img.height);if(!size)throw Error('invalid photo');
+    c.getContext('2d').drawImage(img,(img.width-size)/2,(img.height-size)/2,size,size,0,0,160,160);
+    const data=c.toDataURL('image/jpeg',.8);if(data.length>90000)throw Error('large photo');return data;
+  }finally{URL.revokeObjectURL(url);}
+}
+async function openSocialProfile(){
+  if(!currentSupaUser || !_supa){openAuthModal();return;}
+  const owner=currentSupaUser.id;
+  const d=adaaDialog(adaaL('ملفي الاجتماعي','My social profile'));
+  const body=adaaNode('div');d.append(body);
+  const live=()=>d.isConnected&&d.open&&isCurrentOwner(owner);
+  const status=adaaNode('p',adaaL('جاري التحميل…','Loading…'),'font-size:.83rem;color:var(--text2);');status.setAttribute('role','status');body.append(status);
+  const fail=()=>{if(live())status.textContent=adaaL('تعذر الاتصال بالملفات الاجتماعية. حاول لاحقًا.','Social profiles are unavailable. Please try again later.');};
+  let profile;
+  try{
+    const {data,error}=await _supa.from('social_profiles').select('user_id,username,display_name,bio,avatar,is_public').eq('user_id',owner).maybeSingle();
+    if(error)throw error;if(!live())return;profile=data;
+  }catch{fail();return;}
+  const editor=()=>{
+    if(!live())return;body.replaceChildren();
+    const message=adaaNode('p',adaaL('ملفك خاص افتراضيًا. اجعله عامًا فقط إذا تبي الآخرين يعثرون عليك.','Your profile is private by default. Make it public only to let others find you.'),'font-size:.83rem;color:var(--text2);');body.append(message);
+    const username=adaaInput(adaaL('اسم المستخدم','Username'),profile?.username,24,body);username.placeholder='username';username.autocapitalize='none';username.dir='ltr';
+    const name=adaaInput(adaaL('الاسم الظاهر','Display name'),profile?.display_name,40,body);
+    const bio=adaaInput(adaaL('نبذة (اختياري)','Bio (optional)'),profile?.bio,160,body,true);
+    let avatar=profile?.avatar||'';const preview=adaaAvatar(avatar,profile?.display_name);
+    const photo=adaaNode('input');photo.type='file';photo.accept='image/jpeg,image/png,image/webp';photo.setAttribute('aria-label',adaaL('صورة الملف','Profile photo'));
+    const photoRow=adaaNode('div',null,'display:flex;align-items:center;gap:8px;flex-wrap:wrap;');photoRow.append(preview,photo,adaaButton(adaaL('إزالة','Remove'),()=>{avatar='';preview.textContent='?';photo.value='';}));body.append(photoRow);
+    let busyPhoto=false;
+    photo.addEventListener('change',async()=>{busyPhoto=true;try{const v=await adaaPhoto(photo.files[0]);if(live()){avatar=v;preview.replaceChildren(...adaaAvatar(v,'?').childNodes);}}catch{message.textContent=adaaL('اختر صورة JPEG أو PNG أو WebP أصغر من 8 MB.','Choose a JPEG, PNG or WebP under 8 MB.');}finally{busyPhoto=false;}});
+    const pub=adaaNode('input');pub.type='checkbox';pub.checked=profile?.is_public===true;
+    const row=adaaNode('label',null,'display:flex;align-items:center;gap:10px;margin:16px 0;');row.append(pub,adaaNode('span',adaaL('السماح للآخرين بالعثور على ملفي','Make my profile discoverable')));body.append(row);
+    const save=adaaButton(adaaL('حفظ الملف','Save profile'),async()=>{
+      const handle=username.value.trim().toLowerCase();const display=name.value.trim();
+      if(!/^[a-z0-9_]{3,24}$/.test(handle)||!display){message.textContent=adaaL('اسم المستخدم 3–24 حرف إنجليزي أو رقم أو شرطة سفلية، والاسم الظاهر مطلوب.','Use 3–24 letters, digits or underscores and enter a display name.');return;}
+      if(busyPhoto||!live())return;
+      save.disabled=true;
+      try{
+        const value={user_id:owner,username:handle,display_name:display,bio:bio.value.trim(),avatar,is_public:pub.checked};
+        const {error}=await _supa.from('social_profiles').upsert(value,{onConflict:'user_id'});
+        if(error)throw error;if(!live())return;profile=value;await overview();
+      }catch(e){if(live())message.textContent=e?.code==='23505'?adaaL('اسم المستخدم مستخدم.','Username already taken.'):adaaL('تعذر الحفظ. حاول مرة ثانية.','Could not save. Try again.');}finally{save.disabled=false;}
+    },true);body.append(save);
+  };
+  const overview=async()=>{
+    if(!live())return;if(!profile){editor();return;}
+    body.replaceChildren();
+    const head=adaaNode('div',null,'display:flex;gap:12px;align-items:center;margin-bottom:12px;');
+    const labels=adaaNode('div');labels.append(adaaNode('strong',profile.display_name),adaaNode('p','@'+profile.username,'font-size:.84rem;color:var(--text2);direction:ltr;text-align:start;'));
+    head.append(adaaAvatar(profile.avatar,profile.display_name),labels);body.append(head);
+    if(profile.bio)body.append(adaaNode('p',profile.bio,'font-size:.88rem;overflow-wrap:anywhere;'));
+    body.append(adaaNode('p',profile.is_public?adaaL('ملف عام','Public profile'):adaaL('ملف خاص','Private profile'),'font-size:.78rem;color:var(--text2);margin:8px 0;'));
+    const count=adaaNode('p',adaaL('جارٍ تحميل المتابعين…','Loading connections…'),'font-size:.85rem;margin-bottom:12px;');body.append(count);
+    body.append(adaaButton(adaaL('تعديل الملف','Edit profile'),editor));
+    const search=adaaInput(adaaL('البحث عن أشخاص','Find people'),'',24,body);search.placeholder='@username';search.dir='ltr';
+    const results=adaaNode('div',null,'display:grid;gap:8px;margin-top:12px;');body.append(results);
+    let follows=new Set(),req=0;
+    const refresh=async()=>{
+      const [a,b]=await Promise.all([
+        _supa.from('social_follows').select('following_id',{count:'exact'}).eq('follower_id',owner),
+        _supa.from('social_follows').select('follower_id',{count:'exact',head:true}).eq('following_id',owner)]);
+      if(!live()||!body.contains(count))return;
+      if(a.error||b.error){count.textContent=adaaL('تعذر تحميل المتابعين.','Could not load connections.');return;}
+      follows=new Set((a.data||[]).map(x=>x.following_id));
+      count.textContent=(b.count||0)+' '+adaaL('متابع','followers')+'   ·   '+(a.count||0)+' '+adaaL('يتابع','following');
+    };
+    const find=async()=>{
+      const prefix=search.value.trim().replace(/^@/,'').toLowerCase();const ticket=++req;
+      results.replaceChildren();
+      if(!/^[a-z0-9_]{2,24}$/.test(prefix)){results.textContent=adaaL('اكتب حرفين على الأقل.','Enter at least two characters.');return;}
+      results.textContent=adaaL('جاري البحث…','Searching…');
+      try{
+        const {data,error}=await _supa.from('social_profiles').select('user_id,username,display_name,bio,avatar').eq('is_public',true).neq('user_id',owner).like('username',prefix.replace(/_/g,'\\_')+'%').order('username').limit(15);
+        if(error)throw error;if(!live()||ticket!==req||!body.contains(results))return;
+        results.replaceChildren();if(!data?.length){results.textContent=adaaL('ما لقينا حسابات.','No profiles found.');return;}
+        for(const p of data){
+          const item=adaaNode('div',null,'display:flex;align-items:center;gap:10px;background:var(--surface2);padding:10px;border-radius:12px;');
+          const desc=adaaNode('div',null,'flex:1;min-width:0;overflow-wrap:anywhere;');desc.append(adaaNode('strong',p.display_name),adaaNode('p','@'+p.username,'font-size:.78rem;direction:ltr;text-align:start;'),adaaNode('p',p.bio,'font-size:.76rem;color:var(--text2);'));
+          const toggle=adaaButton(follows.has(p.user_id)?adaaL('إلغاء المتابعة','Unfollow'):adaaL('متابعة','Follow'),async()=>{
+            if(!live()||toggle.disabled)return;toggle.disabled=true;
+            try{
+              const exists=follows.has(p.user_id);
+              const q=exists?await _supa.from('social_follows').delete().eq('follower_id',owner).eq('following_id',p.user_id):await _supa.from('social_follows').insert({follower_id:owner,following_id:p.user_id});
+              if(q.error)throw q.error;if(!live())return;
+              if(exists)follows.delete(p.user_id);else follows.add(p.user_id);
+              toggle.textContent=exists?adaaL('متابعة','Follow'):adaaL('إلغاء المتابعة','Unfollow');
+              await refresh();
+            }catch{if(live())showToast(adaaL('تعذرت المتابعة. حاول مرة ثانية.','Could not update follow. Try again.'));}finally{toggle.disabled=false;}
+          });
+          item.append(adaaAvatar(p.avatar,p.display_name),desc,toggle);results.append(item);
+        }
+      }catch{if(live()&&ticket===req)results.textContent=adaaL('تعذر البحث.','Search failed.');}
+    };
+    body.append(adaaButton(adaaL('بحث','Search'),find,true));search.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();find();}});
+    try{await refresh();}catch{if(live())count.textContent=adaaL('تعذر تحميل المتابعين.','Could not load connections.');}
+  };
+  await overview();
+}
+
+// The display name is optional and can be changed in Settings or Social Profile.
+_promptUsername = function() {};
