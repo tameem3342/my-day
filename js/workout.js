@@ -304,15 +304,9 @@ const renderWorkoutHistory = () => {
   if(titleEl) titleEl.textContent = lang==='ar' ? 'السجل التاريخي' : 'Workout History';
   const historyEntries = [];
   try {
-    for(let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if(k && (k.includes('workoutHistory_') || k.includes('zn_cfg_workoutHistory_'))) {
-        try {
-          const raw = localStorage.getItem(k);
-          const val = raw ? JSON.parse(raw) : null;
-          if(val?.date && val?.exercises?.length) historyEntries.push(val);
-        } catch(e){}
-      }
+    for(const k of LS.keys('zn_cfg_workoutHistory_')) {
+      const val=LS.get(k,null);
+      if(val?.date && val?.exercises?.length) historyEntries.push(val);
     }
   } catch(e) {}
   historyEntries.sort((a,b) => b.date.localeCompare(a.date));
@@ -668,7 +662,7 @@ const showExAddPopup = (ex) => {
       <div style="display:flex;align-items:center;justify-content:space-between;padding:.9rem 1.1rem .7rem;border-bottom:1px solid var(--border);">
         <div>
           <div style="font-size:.95rem;font-weight:700;color:var(--text);">${esc(ex.name)}</div>
-          ${ex.muscle?`<div style="font-size:.7rem;color:var(--text3);margin-top:.1rem;">${muscleLbl(ex.muscle)}</div>`:''}
+          ${ex.muscle?`<div style="font-size:.7rem;color:var(--text3);margin-top:.1rem;">${esc(muscleLbl(ex.muscle))}</div>`:''}
         </div>
         <button id="exAddPopupClose" style="width:28px;height:28px;border-radius:6px;background:var(--surface2);border:1px solid var(--border);cursor:pointer;display:flex;align-items:center;justify-content:center;color:var(--text2);">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -739,14 +733,14 @@ const renderExLib = () => {
       row.innerHTML=`
         <div style="flex:1;min-width:0;">
           <div style="font-size:.83rem;font-weight:600;${isPreset?'color:var(--amber);':''}">${esc(ex.name)}</div>
-          ${ex.muscle?`<span class="muscle-tag" style="${isPreset?'color:rgba(251,191,36,.8);background:rgba(251,191,36,.1);border-color:rgba(251,191,36,.25);':''}">${muscleLbl(ex.muscle)}</span>`:''}
+          ${ex.muscle?`<span class="muscle-tag" style="${isPreset?'color:rgba(251,191,36,.8);background:rgba(251,191,36,.1);border-color:rgba(251,191,36,.25);':''}">${esc(muscleLbl(ex.muscle))}</span>`:''}
         </div>
-        <button class="exlib-add-btn" title="Add to today" data-exid="${ex.id}">
+        <button class="exlib-add-btn" title="Add to today" data-exid="${esc(ex.id)}">
           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
         </button>
         ${isPreset
           ? `<span style="font-size:.65rem;color:var(--amber);opacity:.7;padding:0 .2rem;" title="Built-in exercise">✦</span>`
-          : `<button class="exlib-del-btn" data-exid="${ex.id}">
+          : `<button class="exlib-del-btn" data-exid="${esc(ex.id)}">
                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
              </button>`
         }`;

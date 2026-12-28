@@ -33,41 +33,32 @@ if ('serviceWorker' in navigator) {
 }
 
 async function flushPendingSync() {
-  if(!_supa || !currentSupaUser) return;
-  const pending = Object.keys(_fbTimers);
-  if(pending.length === 0) return;
-
-  // Get fresh session token once for all pending items (Supabase v2 getSession is async)
-  let token = SUPA_KEY;
+  const owner = currentSupaUser?.id;
+  if(!_supa || _syncPaused || !isCurrentOwner(owner)) return;
+  const pending = Object.entries(_fbTimers).filter(([,entry])=>entry.owner===owner);
+  if(!pending.length) return;
   try {
-    const { data: sessData } = await (_supa?.auth?.getSession?.() || Promise.resolve({ data: null }));
-    if(sessData?.session?.access_token) token = sessData.session.access_token;
-  } catch(_) {}
-
-  for(const k of pending) {
-    clearTimeout(_fbTimers[k]);
-    delete _fbTimers[k];
-    const lsVal = localStorage.getItem(k);
-    if(!lsVal) continue;
-    const body = JSON.stringify([{
-      user_id: currentSupaUser.id, key: k, value: lsVal,
-      updated_at: new Date().toISOString()
-    }]);
-    // fetch with keepalive is more reliable than sendBeacon for authenticated requests
-    fetch(`${SUPA_URL}/rest/v1/user_data?on_conflict=user_id%2Ckey`, {
-      method: 'POST',
-      keepalive: true,
-      headers: {
-        'Content-Type': 'application/json',
-        'apikey': SUPA_KEY,
-        'Authorization': 'Bearer ' + token,
-        'Prefer': 'resolution=merge-duplicates'
-      },
-      body
-    }).catch(()=>{
-      // sendBeacon fallback removed — cannot send auth headers, would expose data unauthenticated
-    });
-  }
+    const {data,error} = await _supa.auth.getSession();
+    const session = data?.session;
+    if(error || session?.user?.id!==owner || !session.access_token || !isCurrentOwner(owner)) return;
+    for(const [k,entry] of pending) {
+      if(_fbTimers[k]!==entry || !isCurrentOwner(owner) || entry.inFlight) continue;
+      clearTimeout(entry.timer);
+      const body=JSON.stringify([{user_id:owner,key:k,value:entry.value,updated_at:new Date().toISOString()}]);
+      // Never fall back to an unauthenticated token.
+      try {
+        entry.inFlight=fetch(`${SUPA_URL}/rest/v1/user_data?on_conflict=user_id%2Ckey`,{
+          method:'POST',keepalive:true,headers:{
+            'Content-Type':'application/json','apikey':SUPA_KEY,
+            'Authorization':'Bearer '+session.access_token,'Prefer':'resolution=merge-duplicates'
+          },body
+        });
+        const response=await entry.inFlight;
+        if(response.ok && _fbTimers[k]===entry) delete _fbTimers[k];
+      } catch(e) { console.warn('Background sync failed; local copy retained',e); }
+      finally { entry.inFlight=null; }
+    }
+  } catch(e) { console.warn('Could not flush authenticated sync',e); }
 }
 
 // Flush when tab goes to background (more reliable than beforeunload on mobile)

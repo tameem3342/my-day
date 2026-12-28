@@ -31,10 +31,10 @@ const renderWeightLog = () => {
     row.className='weight-row';
     row.innerHTML=`
       <div class="weight-dot"></div>
-      <span style="font-size:.84rem;font-weight:600;flex:1;">${w.val} <span style="font-weight:400;color:var(--text3);font-size:.78rem;">${w.unit||'kg'}</span></span>
+      <span style="font-size:.84rem;font-weight:600;flex:1;">${esc(w.val)} <span style="font-weight:400;color:var(--text3);font-size:.78rem;">${esc(w.unit||'kg')}</span></span>
       ${diffHtml}
-      <span style="font-size:.7rem;color:var(--text3);">${w.dateKey ? new Date(w.dateKey+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'}) : (w.dateLabel||'')}</span>
-      <button class="delbtn wt-del" data-wid="${w.id}" style="opacity:0;">
+      <span style="font-size:.7rem;color:var(--text3);">${w.dateKey ? new Date(w.dateKey+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'}) : esc(w.dateLabel||'')}</span>
+      <button class="delbtn wt-del" data-wid="${esc(w.id)}" style="opacity:0;">
         <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>`;
     row.addEventListener('mouseenter',()=>row.querySelector('.wt-del').style.opacity='1');

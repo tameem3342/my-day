@@ -100,7 +100,7 @@ const renderLog = () => {
                   <div style="display:flex;align-items:center;gap:.5rem;font-size:.78rem;">
                     ${m.img?`<img src="${safeImgSrc(m.img)}" style="width:22px;height:22px;border-radius:5px;object-fit:cover;"/>`:'<span style="width:22px;text-align:center;">🍴</span>'}
                     <span style="flex:1;color:var(--text2);">${esc(m.name)}</span>
-                    <span style="font-weight:700;color:var(--amber);">${m.kcal} kcal</span>
+                    <span style="font-weight:700;color:var(--amber);">${esc(m.kcal)} kcal</span>
                   </div>`).join('')}
               </div>
             </div>` : ''}

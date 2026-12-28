@@ -23,12 +23,12 @@ const renderMeals = () => {
     const typeLabel = m.type === 'product' ? '⚖️' : '🍽️';
     const macroHtml = (m.protein || m.carbs || m.fat)
       ? `<div style="display:flex;gap:.3rem;margin-top:.25rem;">
-          ${m.protein ? `<span style="font-size:.62rem;color:var(--blue);background:rgba(96,165,250,.1);padding:.05rem .35rem;border-radius:4px;">P ${m.protein}g</span>` : ''}
-          ${m.carbs   ? `<span style="font-size:.62rem;color:var(--green);background:rgba(74,222,128,.1);padding:.05rem .35rem;border-radius:4px;">C ${m.carbs}g</span>` : ''}
-          ${m.fat     ? `<span style="font-size:.62rem;color:var(--amber);background:rgba(251,191,36,.1);padding:.05rem .35rem;border-radius:4px;">F ${m.fat}g</span>` : ''}
+          ${m.protein ? `<span style="font-size:.62rem;color:var(--blue);background:rgba(96,165,250,.1);padding:.05rem .35rem;border-radius:4px;">P ${esc(m.protein)}g</span>` : ''}
+          ${m.carbs   ? `<span style="font-size:.62rem;color:var(--green);background:rgba(74,222,128,.1);padding:.05rem .35rem;border-radius:4px;">C ${esc(m.carbs)}g</span>` : ''}
+          ${m.fat     ? `<span style="font-size:.62rem;color:var(--amber);background:rgba(251,191,36,.1);padding:.05rem .35rem;border-radius:4px;">F ${esc(m.fat)}g</span>` : ''}
         </div>` : '';
     const detailHtml = m.detail ? `<div style="font-size:.65rem;color:var(--text3);margin-top:.1rem;">${esc(m.detail)}</div>` : '';
-    const timeHtml = m.time ? `<div style="font-size:.62rem;color:var(--text3);">${m.time}</div>` : '';
+    const timeHtml = m.time ? `<div style="font-size:.62rem;color:var(--text3);">${esc(m.time)}</div>` : '';
 
     card.innerHTML = `
       ${imgHtml}
@@ -40,7 +40,7 @@ const renderMeals = () => {
         ${detailHtml}${macroHtml}${timeHtml}
       </div>
       <div style="display:flex;flex-direction:column;align-items:flex-end;gap:.15rem;flex-shrink:0;">
-        <span style="font-size:.95rem;font-weight:800;color:var(--text);">${m.kcal}</span>
+        <span style="font-size:.95rem;font-weight:800;color:var(--text);">${esc(m.kcal)}</span>
         <span style="font-size:.62rem;color:var(--text3);">kcal</span>
         <button class="delbtn meal-del" data-i="${i}" style="margin-top:.1rem;">
           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -153,9 +153,9 @@ const renderSavedList = (filter='') => {
       : `<div class="sm-thumb-ph"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--text3)" stroke-width="1.8" stroke-linecap="round"><path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 002-2V2"/><path d="M7 2v20"/><path d="M21 15V2a5 5 0 00-5 5v6c0 .55.45 1 1 1h3m0 0v7"/></svg></div>`;
 
     const typeLabel = sm.type === 'product' ? '⚖️' : '🍽️';
-    const macroTxt  = [sm.protein?`P${sm.protein}g`:'', sm.carbs?`C${sm.carbs}g`:'', sm.fat?`F${sm.fat}g`:''].filter(Boolean).join(' · ');
+    const macroTxt  = [sm.protein?`P${esc(sm.protein)}g`:'', sm.carbs?`C${esc(sm.carbs)}g`:'', sm.fat?`F${esc(sm.fat)}g`:''].filter(Boolean).join(' · ');
     const subDetail = sm.type === 'product'
-      ? `${sm.baseKcal} kcal per ${sm.baseG}g`
+      ? `${esc(sm.baseKcal)} kcal per ${esc(sm.baseG)}g`
       : (macroTxt || '');
 
     row.innerHTML = `
@@ -164,7 +164,7 @@ const renderSavedList = (filter='') => {
         <div style="font-size:.84rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(sm.name)}</div>
         <div style="font-size:.68rem;color:var(--text3);margin-top:.1rem;">${typeLabel} ${subDetail}</div>
       </div>
-      <span style="font-size:.88rem;font-weight:800;color:var(--text);flex-shrink:0;margin:0 .3rem;">${sm.type==='product'?sm.baseKcal+'↗':sm.kcal} kcal</span>
+      <span style="font-size:.88rem;font-weight:800;color:var(--text);flex-shrink:0;margin:0 .3rem;">${esc(sm.type==='product'?sm.baseKcal+'↗':sm.kcal)} kcal</span>
       <button class="sm-add-btn" title="Add to today" data-sid="${esc(sm.sid)}">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
       </button>
@@ -231,7 +231,7 @@ const showAmountPrompt = (sm) => {
   overlay.innerHTML = `
     <div style="background:var(--surface);border:1px solid var(--border2);border-radius:14px;padding:1.3rem;width:80%;max-width:300px;box-shadow:0 12px 40px rgba(0,0,0,.5);">
       <p style="font-size:.9rem;font-weight:700;margin-bottom:.3rem;">${esc(sm.name)}</p>
-      <p style="font-size:.75rem;color:var(--text3);margin-bottom:.85rem;">${sm.baseKcal} kcal per ${sm.baseG}g</p>
+      <p style="font-size:.75rem;color:var(--text3);margin-bottom:.85rem;">${esc(sm.baseKcal)} kcal per ${esc(sm.baseG)}g</p>
       <label class="fm-lbl">Amount (g)</label>
       <input class="inp" id="fmApAmt" type="number" min="1" max="9999" placeholder="e.g. 150" style="margin-bottom:.5rem;"/>
       <div id="fmApCalcPreview" style="font-size:.8rem;color:var(--amber);font-weight:700;min-height:1.2rem;margin-bottom:.7rem;"></div>
@@ -263,7 +263,7 @@ const showAmountPrompt = (sm) => {
       id:'m'+Date.now(), name:sm.name, kcal, type:'product',
       protein:sm.protein||0, carbs:sm.carbs||0, fat:sm.fat||0,
       img:sm.img||null, time:timeStr,
-      detail:`${amount}g · ${sm.baseKcal} kcal per ${sm.baseG}g`
+      detail:`${amount}g · ${esc(sm.baseKcal)} kcal per ${esc(sm.baseG)}g`
     };
     confirmMealOnPastDay(() => {
       ensureDay(viewingDate);
@@ -483,7 +483,7 @@ $('fmImgInput').addEventListener('change', e => {
       canvas.width = w; canvas.height = h;
       canvas.getContext('2d').drawImage(img, 0, 0, w, h);
       fmImgData = canvas.toDataURL('image/jpeg', 0.85);
-      $('fmImgPreviewWrap').innerHTML = `<img src="${fmImgData}" style="width:52px;height:52px;object-fit:cover;border-radius:9px;"/>`;
+      $('fmImgPreviewWrap').innerHTML = `<img src="${safeImgSrc(fmImgData)}" style="width:52px;height:52px;object-fit:cover;border-radius:9px;"/>`;
       $('fmImgHint').textContent = file.name.slice(0, 28);
     };
     img.src = ev.target.result;
