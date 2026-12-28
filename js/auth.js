@@ -131,7 +131,7 @@ function updateAuthUI(user) {
       ? user.user_metadata.full_name.split(' ')[0]
       : (user.email ? user.email.split('@')[0] : 'Account');
     label.textContent = name;
-    btn.onclick = showUserMenu;
+    btn.onclick = openSocialProfile;
     btn.querySelector('svg').style.display = 'none';
     // Priority: custom upload > Google > initials
     const googleUrl = user.user_metadata?.avatar_url || user.user_metadata?.picture || null;
@@ -207,6 +207,7 @@ function enterAccount(user) {
   }
   const epoch=++_authEpoch;
   _syncPaused=true;
+  document.getElementById('adaaFeatureDialog')?.close();
   setStorageOwner(user.id);
   currentSupaUser=user;
   loadScopedState();
@@ -275,10 +276,11 @@ async function loadSupabaseData(user,epoch) {
     clearTimeout(timeoutId);
     if(stillActive()) {
       loadScopedState();
+      const showSetup=adaaSetupEligible();
       // Render while paused so initialization cannot overwrite the cloud.
       renderScopedState();
       _syncPaused=false;
-      if(newAccount) showOnboarding();
+      maybeAdaaSetup(showSetup);
     }
   }
 }
@@ -319,9 +321,11 @@ function renderGuest() {
   if(currentSupaUser) return;
   setStorageOwner(null);
   loadScopedState();
+  const showSetup=adaaSetupEligible();
   renderScopedState();
   _syncPaused=false;
   hideSkeleton();
+  maybeAdaaSetup(showSetup);
 }
 
 if(!_supa) {
