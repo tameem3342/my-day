@@ -2,11 +2,20 @@
 // ── Security helpers ──────────────────────────────────────────────
 const esc = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#x27;');
 // Only allow base64 data URLs and https for images — blocks javascript: protocol
-const safeImgSrc = src => (typeof src==='string' && (src.startsWith('data:image/') || src.startsWith('https://'))) ? src : '';
+// Validate the whole URL; escape at HTML attribute insertion boundaries.
+const safeImageUrl = src => {
+  if(typeof src !== 'string') return '';
+  if(/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(src)) return src;
+  try {
+    const u = new URL(src);
+    return u.protocol === 'https:' && !u.username && !u.password ? u.href : '';
+  } catch { return ''; }
+};
+const safeImgSrc = src => esc(safeImageUrl(src));
 const sanitizeText = (s,max=200) => { if(typeof s!=='string')return''; return s.trim().replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g,'').slice(0,max); };
 const sanitizeInt  = (v,min,max) => { const n=parseInt(v,10); return Number.isFinite(n)?Math.max(min,Math.min(max,n)):null; };
 const MAX_PAYLOAD  = 200*1024;
-const guardStr     = v => { const j=JSON.stringify(v); return j.length>MAX_PAYLOAD?null:j; };
+const guardStr     = v => { try { const j=JSON.stringify(v); return typeof j !== 'string' || j.length>MAX_PAYLOAD?null:j; } catch { return null; } };
 const RATE = { data:{max:120,w:60000}, auth:{max:10,w:15*60000} };
 const _rl  = {};
 const checkRL = (key,tier='data') => {
@@ -42,56 +51,105 @@ const USER_KEY = (()=>{
   return uid;
 })();
 
-// ── Bulletproof Storage Layer ─────────────────────────────────────
-// PRIMARY: localStorage  SECONDARY: Supabase (mirrors async)
+// Logical cloud keys remain unchanged. Only local keys are account scoped.
+const validDataKey = k => typeof k === 'string' && (/^zn_day_\d{4}-\d{2}-\d{2}$/.test(k) || /^zn_cfg_[A-Za-z0-9_-]+$/.test(k));
+const isScopedKey = k => validDataKey(k) || k === 'zn_audit';
+const scopePrefix = id => 'adaa_v4:' + encodeURIComponent(id || 'guest') + ':';
+let _storageOwner = null;
+let currentSupaUser = null;
+let _customAvatarUrl = null;
+let _syncPaused = true;
+const _fbTimers = Object.create(null);
+
+const physicalKey = (k, owner = _storageOwner) => isScopedKey(k) ? scopePrefix(owner) + k : k;
+const migrateLegacyStorage = () => {
+  try {
+    const oldOwner = localStorage.getItem('zn_active_user') || null;
+    const keys = Array.from({length:localStorage.length}, (_,i)=>localStorage.key(i)).filter(isScopedKey);
+    // A previous authenticated account's cache must never become guest data.
+    for (const k of keys) {
+      const dst = physicalKey(k, oldOwner);
+      if(localStorage.getItem(dst) === null) localStorage.setItem(dst, localStorage.getItem(k));
+      localStorage.removeItem(k); // only after successful copy or an existing scoped copy
+    }
+    localStorage.removeItem('zn_active_user');
+  } catch(e) { console.warn('Local cache migration incomplete', e); }
+};
+migrateLegacyStorage();
+
 const LS = {
-  get(k, def=null){
-    try{ const v=localStorage.getItem(k); return v!==null?JSON.parse(v):def; }catch{ return def; }
+  get(k, def=null) {
+    try { const v=localStorage.getItem(physicalKey(k)); return v!==null?JSON.parse(v):def; } catch { return def; }
   },
-  set(k, v){
-    try{
-      const s=JSON.stringify(v);
-      if(s.length>MAX_PAYLOAD){ console.warn('Payload too large for key',k); return false; }
-      localStorage.setItem(k,s); return true;
-    }catch(e){
-      if(e && (e.name==='QuotaExceededError'||e.name==='NS_ERROR_DOM_QUOTA_REACHED'||e.code===22)) {
-        // Show toast if available, otherwise alert
-        if(typeof showToast==='function') {
-          showToast(typeof lang!=='undefined'&&lang==='ar'
-            ? '⚠️ التخزين ممتلئ — احذف بعض البيانات القديمة'
-            : '⚠️ Storage full — delete some old data');
-        }
+  set(k, v) {
+    try {
+      const s = JSON.stringify(v);
+      if(typeof s !== 'string' || s.length>MAX_PAYLOAD) return false;
+      localStorage.setItem(physicalKey(k),s); return true;
+    } catch(e) {
+      if(e && (e.name==='QuotaExceededError'||e.name==='NS_ERROR_DOM_QUOTA_REACHED'||e.code===22) && typeof showToast==='function') {
+        showToast(typeof lang!=='undefined'&&lang==='ar'?'⚠️ التخزين ممتلئ — احذف بعض البيانات القديمة':'⚠️ Storage full — delete some old data');
       }
-      console.warn('localStorage write failed',e); return false;
+      console.warn('Local cache write failed',e); return false;
     }
   },
-  del(k){ try{ localStorage.removeItem(k); }catch{} },
-  keys(prefix){ try{ return Object.keys(localStorage).filter(k=>k.startsWith(prefix)); }catch{ return []; } }
+  del(k) { try { localStorage.removeItem(physicalKey(k)); return true; } catch { return false; } },
+  keys(prefix) {
+    try {
+      const p = scopePrefix(_storageOwner);
+      return Array.from({length:localStorage.length},(_,i)=>localStorage.key(i))
+        .filter(k=>k && k.startsWith(p+prefix)).map(k=>k.slice(p.length));
+    } catch { return []; }
+  }
 };
 
-// Auth state (declared early so fbSync can reference it)
-let currentSupaUser = null;
-let _customAvatarUrl = null; // custom avatar (base64 or URL)
+const cancelPendingSync = () => {
+  for(const k of Object.keys(_fbTimers)) {
+    clearTimeout(_fbTimers[k].timer);
+    delete _fbTimers[k];
+  }
+};
+const setStorageOwner = owner => {
+  owner = owner || null;
+  if(owner !== _storageOwner) {
+    cancelPendingSync();
+    _storageOwner = owner;
+  }
+};
+const isCurrentOwner = owner => !!owner && currentSupaUser?.id === owner && _storageOwner === owner;
 
-// Debounced Supabase sync
-const _fbTimers = {};
+// Snapshot both the value and its owner when scheduling. Never retarget a queued write.
 const fbSync = (lsKey, value) => {
-  if(!_supa || !currentSupaUser) return;
-  clearTimeout(_fbTimers[lsKey]);
-  _fbTimers[lsKey] = setTimeout(async ()=>{
-    if(!currentSupaUser) return;
-    const s = JSON.stringify(value);
-    if(s.length > MAX_PAYLOAD) return;
-    await _supa.from('user_data').upsert(
-      { user_id: currentSupaUser.id, key: lsKey, value: s, updated_at: new Date().toISOString() },
-      { onConflict: 'user_id,key' }
-    );
-  }, 600);
+  if(!_supa || _syncPaused || !isCurrentOwner(currentSupaUser?.id) || !validDataKey(lsKey)) return;
+  const serialized = guardStr(value);
+  if(serialized === null) return;
+  const old = _fbTimers[lsKey];
+  if(old) clearTimeout(old.timer);
+  const entry = { owner:currentSupaUser.id, value:serialized, timer:null, inFlight:null };
+  _fbTimers[lsKey]=entry;
+  entry.timer=setTimeout(async ()=>{
+    if(_fbTimers[lsKey] !== entry || !isCurrentOwner(entry.owner)) return;
+    try {
+      entry.inFlight = Promise.resolve(_supa.from('user_data').upsert(
+        {user_id:entry.owner,key:lsKey,value:entry.value,updated_at:new Date().toISOString()},
+        {onConflict:'user_id,key'}
+      ));
+      const {error} = await entry.inFlight;
+      if(error) throw error;
+      if(_fbTimers[lsKey] === entry) delete _fbTimers[lsKey];
+    } catch(e) { console.warn('Cloud sync failed; local copy retained',e); }
+    finally { entry.inFlight = null; }
+  },600);
+};
+const cancelKeySync = k => {
+  const entry = _fbTimers[k];
+  if(entry) { clearTimeout(entry.timer); delete _fbTimers[k]; }
+  return entry?.inFlight;
 };
 
 const saveDay = (dateKey) => {
   const lk = `zn_day_${dateKey}`;
-  LS.set(lk, dayCache[dateKey]);
+  if(!LS.set(lk, dayCache[dateKey])) return;
   if(currentSupaUser) fbSync(lk, dayCache[dateKey]);
   else nudgeSignIn();
 };
@@ -121,8 +179,7 @@ const nudgeSignIn = () => {
 
 const saveCfg = (key, val) => {
   const lk = `zn_cfg_${key}`;
-  LS.set(lk, val);
-  if(currentSupaUser) fbSync(lk, val);
+  if(LS.set(lk, val) && currentSupaUser) fbSync(lk, val);
 };
 
 const loadCfg = (key, def) => LS.get(`zn_cfg_${key}`, def);

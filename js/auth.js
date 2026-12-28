@@ -71,11 +71,21 @@ window.signInWithGoogle = signInWithGoogle;
 window.sendEmailLink  = sendEmailLink;
 
 async function authSignOut() {
-  auditLog('sign_out', currentSupaUser?.email || '');
-  if(_supa) await _supa.auth.signOut();
-  currentSupaUser = null;
-  updateAuthUI(null);
-  window.location.replace('/');
+  if(!currentSupaUser) return;
+  const owner=currentSupaUser.id;
+  auditLog('sign_out');
+  // Attempt to save pending account writes before invalidating its session.
+  if(typeof flushPendingSync==='function') await flushPendingSync();
+  if(!isCurrentOwner(owner)) return;
+  try {
+    if(_supa) {
+      const {error}=await _supa.auth.signOut();
+      if(error) throw error;
+    }
+    leaveAccount();
+  } catch(e) {
+    showToast(lang==='ar'?'تعذر تسجيل الخروج، حاول مرة أخرى':'Sign-out failed; please retry');
+  }
 }
 
 function showUserMenu() {
@@ -150,95 +160,142 @@ function updateAuthUI(user) {
 
 
 
-// ── Load user data from Supabase ──────────────────────────────────
-async function loadSupabaseData(user) {
-  if(!_supa || !user) { renderAll(); renderCalBar(); renderWeightLog(); return; }
+// ── Account isolation and cloud loading ────────────────────────────
+let _authEpoch=0;
+let _activeLoad=null;
+
+function loadScopedState() {
+  loadLocalData();
+  loadHiddenSections();
+  loadWaterLog();
+  viewingDate=todayKey();
+}
+
+function renderScopedState() {
+  applyTheme(); applyLang();
+  updateAuthUI(currentSupaUser);
+  applyHiddenSections();
+  renderAll(); renderCalBar(); renderWeightLog(); renderWorkoutTab();
+}
+
+function leaveAccount() {
+  ++_authEpoch;
+  _activeLoad=null;
+  _syncPaused=true;
+  cancelPendingSync();
+  currentSupaUser=null;
+  setStorageOwner(null);
+  _customAvatarUrl=null;
+  // A fresh document clears prior account DOM state, open dialogs and memory.
+  window.location.replace('/');
+}
+
+function enterAccount(user) {
+  if(!user?.id) return Promise.resolve();
+  if(_activeLoad?.owner===user.id) return _activeLoad.promise;
+  if(isCurrentOwner(user.id) && !_syncPaused) {
+    currentSupaUser=user;
+    return Promise.resolve();
+  }
+  // If the SDK changes accounts in this document, reload before exposing any UI.
+  if(currentSupaUser && currentSupaUser.id!==user.id) {
+    ++_authEpoch;
+    _syncPaused=true;
+    cancelPendingSync();
+    window.location.reload();
+    return Promise.resolve();
+  }
+  const epoch=++_authEpoch;
+  _syncPaused=true;
+  setStorageOwner(user.id);
+  currentSupaUser=user;
+  loadScopedState();
+  updateAuthUI(user);
+  const promise=loadSupabaseData(user,epoch).finally(()=>{
+    if(_activeLoad?.epoch===epoch) _activeLoad=null;
+  });
+  _activeLoad={owner:user.id,epoch,promise};
+  return promise;
+}
+
+async function loadSupabaseData(user,epoch) {
+  const stillActive=()=>epoch===_authEpoch && isCurrentOwner(user.id);
+  let timeoutId;
+  let newAccount=false;
   try {
-    // Clear local cache first — so previous user data doesn't bleed through
-    const prevUserId = localStorage.getItem('zn_active_user');
-    if(prevUserId && prevUserId !== user.id) {
-      // Different user logged in — wipe local storage
-      LS.keys('zn_day_').forEach(k => LS.del(k));
-      LS.keys('zn_cfg_').forEach(k => LS.del(k));
-      dayCache = {}; weightLog = []; savedMeals = []; weekPlan = {};
-      waterLog = { cups:0, unit:'cup', goal:8, date:todayKey() };
-      exLibrary = []; customTasks = []; customNotifs = [];
-      injectPresets(); injectPresetMeals();
-      calTarget = 2500; stepsTarget = 10000;
-    }
-    localStorage.setItem('zn_active_user', user.id);
-
-    // 5-second timeout so Supabase never hangs the UI
-    const fetchPromise = _supa.from('user_data').select('key, value').eq('user_id', user.id);
-    const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000));
-    const { data, error } = await Promise.race([fetchPromise, timeoutPromise]);
-
-    if(error || !data || data.length === 0) {
-      // No cloud data yet — upload local data
-      await uploadLocalToSupabase(user);
-      showOnboarding();
-    } else {
-      // Merge cloud data into localStorage and memory
-      data.forEach(row => {
+    const timeout=new Promise((_,reject)=>{timeoutId=setTimeout(()=>reject(new Error('timeout')),5000);});
+    const {data,error}=await Promise.race([
+      _supa.from('user_data').select('key, value').eq('user_id',user.id),
+      timeout
+    ]);
+    if(!stillActive()) return;
+    // A failed read is not an empty account. Never upload on an error.
+    if(error || !Array.isArray(data)) throw error || new Error('Invalid cloud response');
+    if(data.length===0) {
+      newAccount=true;
+      // Guest data is only imported after explicit consent, into an empty cloud account.
+      const guestPrefix=scopePrefix(null);
+      const guestKeys=Array.from({length:localStorage.length},(_,i)=>localStorage.key(i))
+        .filter(k=>k?.startsWith(guestPrefix)).map(k=>k.slice(guestPrefix.length)).filter(validDataKey);
+      const substantive=guestKeys.some(k=>{
         try {
-          const parsed = JSON.parse(row.value);
-          LS.set(row.key, parsed);
-          if(row.key.startsWith('zn_day_')) {
-            const date = row.key.replace('zn_day_','');
-            if(/^\d{4}-\d{2}-\d{2}$/.test(date)) dayCache[date] = parsed;
-          } else if(row.key.startsWith('zn_cfg_')) {
-            const k = row.key.replace('zn_cfg_','');
-            if(k==='lang')          lang=parsed;
-            if(k==='theme')         theme=parsed;
-            if(k==='calTarget')     calTarget=parsed;
-            if(k==='stepsTarget')   stepsTarget=parsed;
-            if(k==='customNotifs')  customNotifs=parsed;
-            if(k==='customTasks')   customTasks=Array.isArray(parsed)?parsed:[];
-            if(k==='weightLog')     weightLog=parsed;
-            if(k==='savedMeals')    { savedMeals=parsed; injectPresetMeals(); }
-            if(k==='weekPlan')      { weekPlan=parsed; DAY_KEYS.forEach(d=>{ if(!weekPlan[d]) weekPlan[d]={rest:false,focus:'',notes:'',exercises:[]}; }); }
-            if(k==='waterLog')      waterLog=parsed;
-            if(k==='hiddenSections'){ hiddenSections=parsed; }
-            if(k==='exLibrary')     { exLibrary=parsed; injectPresets(); }
-            if(k==='sectionsOrder') { const saved=parsed; if(Array.isArray(saved)) sectionsOrder=[...saved.filter(k=>SECTIONS[k]),...DEFAULT_SECTIONS_ORDER.filter(k=>!saved.includes(k))]; }
-          }
-        } catch(e){ console.warn('Failed to parse row', row.key, e); }
+          const v=JSON.parse(localStorage.getItem(physicalKey(k,null)));
+          if(k.startsWith('zn_day_')) return !!(v?.meals?.length || v?.tasks?.length || v?.steps || Object.values(v?.notes||{}).some(Boolean));
+          if(['zn_cfg_weightLog','zn_cfg_savedMeals','zn_cfg_customTasks'].includes(k)) return Array.isArray(v)&&v.length>0;
+          if(k==='zn_cfg_weekPlan') return Object.values(v||{}).some(d=>d?.exercises?.length);
+        } catch {}
+        return false;
       });
+      const accountHasDays=LS.keys('zn_day_').length>0 || ['weightLog','savedMeals','customTasks'].some(k=>Array.isArray(loadCfg(k,[])) && loadCfg(k,[]).length>0);
+      if(substantive && !accountHasDays && window.confirm(lang==='ar'
+        ? 'هل تريد نسخ بيانات الضيف المحفوظة على هذا الجهاز إلى حسابك؟'
+        : 'Copy guest data stored on this device into your account?')) {
+        for(const k of guestKeys) {
+          if(!stillActive()) return;
+          try {
+            const raw=localStorage.getItem(physicalKey(k,null));
+            if(raw!==null && !localStorage.getItem(physicalKey(k,user.id))) LS.set(k,JSON.parse(raw));
+          } catch(e) { console.warn('Skipping unreadable guest data',e); }
+        }
+      }
+      await uploadLocalToSupabase(user,stillActive);
+    } else {
+      for(const row of data) {
+        if(!stillActive()) return;
+        // Cloud data cannot modify session credentials or unrelated browser settings.
+        if(!validDataKey(row.key)) continue;
+        try { LS.set(row.key,JSON.parse(row.value)); }
+        catch(e) { console.warn('Skipping unreadable cloud row',row.key); }
+      }
     }
   } catch(e) {
-    // Network error or timeout — just render with local data
-    console.warn('Supabase load failed, using local data:', e.message);
+    console.warn('Cloud load failed; keeping this account\'s local cache',e);
+    newAccount=false;
   } finally {
-    // Always render UI regardless of what happened
-    applyTheme(); applyLang();
-    applyHiddenSections();
-    renderAll();
-    renderCalBar();
-    renderWeightLog();
-    renderWorkoutTab();
+    clearTimeout(timeoutId);
+    if(stillActive()) {
+      loadScopedState();
+      // Render while paused so initialization cannot overwrite the cloud.
+      renderScopedState();
+      _syncPaused=false;
+      if(newAccount) showOnboarding();
+    }
   }
 }
 
-
-async function uploadLocalToSupabase(user) {
-  if(!_supa || !user) return;
-  const rows = [];
-  LS.keys('zn_day_').forEach(k => {
-    const v = LS.get(k, null);
-    if(v) rows.push({ user_id: user.id, key: k, value: JSON.stringify(v), updated_at: new Date().toISOString() });
-  });
-  ['lang','theme','calTarget','stepsTarget','customNotifs','customTasks',
-   'savedMeals','weekPlan','waterLog','hiddenSections','exLibrary','weightLog',
-   'bodyHeight','bodyGender','bodyAge','bodyGoal','sectionsOrder'].forEach(cfgKey => {
-    const lk = 'zn_cfg_' + cfgKey;
-    const v = LS.get(lk, null);
-    if(v !== null) rows.push({ user_id: user.id, key: lk, value: JSON.stringify(v), updated_at: new Date().toISOString() });
-  });
-  if(rows.length > 0) {
-    await _supa.from('user_data').upsert(rows, { onConflict: 'user_id,key' });
-    showToast('✅ بياناتك المحلية رُفعت إلى حسابك');
-    showOnboarding();
+async function uploadLocalToSupabase(user,stillActive) {
+  if(!stillActive()) return;
+  const rows=[];
+  for(const k of [...LS.keys('zn_day_'),...LS.keys('zn_cfg_')]) {
+    if(!validDataKey(k)) continue;
+    const v=LS.get(k,null);
+    const serialized=guardStr(v);
+    if(v!==null && serialized!==null) rows.push({user_id:user.id,key:k,value:serialized,updated_at:new Date().toISOString()});
   }
+  if(!rows.length || !stillActive()) return;
+  const {error}=await _supa.from('user_data').upsert(rows,{onConflict:'user_id,key'});
+  if(error) throw error;
+  if(stillActive()) showToast(lang==='ar'?'✅ تم حفظ بيانات الحساب':'✅ Account data saved');
 }
 
 // ── Skeleton helpers ──────────────────────────────────────────────
@@ -250,71 +307,46 @@ const hideSkeleton = () => {
   const ov = document.getElementById('skeletonOverlay');
   if(ov) { ov.classList.add('hidden'); setTimeout(()=>{ if(ov.parentNode) ov.remove(); }, 400); }
 };
-setTimeout(hideSkeleton, 2500);
+// The cloud read itself has a bounded timeout. Hide only after the account is selected.
 
-// ── Bootstrap: load local data first ─────────────────────────────
-loadLocalData();
-if(typeof applyTheme === 'function') applyTheme();
-if(typeof applyLang === 'function') applyLang();
-if(typeof applyHiddenSections === 'function') applyHiddenSections();
+// ── Bootstrap guest state; account state is selected before any cloud work ──
+loadScopedState();
+if(typeof applyTheme==='function') applyTheme();
+if(typeof applyLang==='function') applyLang();
+if(typeof applyHiddenSections==='function') applyHiddenSections();
 
-// ── Init Supabase Auth ────────────────────────────────────────────
-if(!_supa) {
-  // No Supabase — render immediately with local data
-  renderAll(); renderCalBar(); renderWeightLog();
+function renderGuest() {
+  if(currentSupaUser) return;
+  setStorageOwner(null);
+  loadScopedState();
+  renderScopedState();
+  _syncPaused=false;
   hideSkeleton();
 }
-if(_supa) {
-  _supa.auth.getSession().then(({ data: { session } }) => {
-    if(session?.user) {
-      currentSupaUser = session.user;
-      updateAuthUI(session.user);
-      if(_skelMsg) _skelMsg.textContent = lang==='ar' ? 'جاري تحميل بياناتك…' : 'Loading your data…';
-      loadSupabaseData(session.user).finally(hideSkeleton);
-    } else {
-      // Check for magic-link tokens (hash or PKCE code)
-      const hasMagicLink = window.location.hash.includes('access_token')
-                        || window.location.search.includes('code=');
-      if(hasMagicLink) {
-        if(_skelMsg) _skelMsg.textContent = lang==='ar' ? 'جاري تسجيل دخولك…' : 'Signing you in…';
-        setTimeout(hideSkeleton, 5000); // fallback in case exchange fails
-      } else {
-        // Guest — render local data immediately
-        renderAll(); renderCalBar(); renderWeightLog();
-        hideSkeleton();
-      }
-    }
-  }).catch(() => {
-    // getSession failed (offline?) — render local data
-    renderAll(); renderCalBar(); renderWeightLog();
-    hideSkeleton();
-  });
 
-  _supa.auth.onAuthStateChange(async (event, session) => {
-    const user = session?.user || null;
-    currentSupaUser = user;
-    updateAuthUI(user);
-    if(user && (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED')) {
-      // Close auth modal if open (e.g. returned from magic link)
-      const modal = document.getElementById('authModal');
-      if(modal) modal.style.display = 'none';
-      await loadSupabaseData(user);
-      hideSkeleton();
-      if(event === 'SIGNED_IN') {
-        auditLog('sign_in', user.email || user.id);
-        showToast('✅ ' + (lang==='ar'?'تم تسجيل الدخول بنجاح':'Signed in successfully!'));
+if(!_supa) {
+  renderGuest();
+} else {
+  _supa.auth.getSession().then(({data,error})=>{
+    if(error) throw error;
+    if(data?.session?.user) {
+      return enterAccount(data.session.user).finally(hideSkeleton);
+    }
+    renderGuest();
+  }).catch(()=>{ renderGuest(); });
+
+  // Do not await database/auth calls inside Supabase's auth callback.
+  _supa.auth.onAuthStateChange((event,session)=>{
+    const user=session?.user || null;
+    setTimeout(()=>{
+      if(user && (event==='SIGNED_IN'||event==='INITIAL_SESSION'||event==='USER_UPDATED'||event==='TOKEN_REFRESHED')) {
+        const modal=document.getElementById('authModal');
+        if(modal) modal.style.display='none';
+        enterAccount(user).finally(hideSkeleton);
+        if(event==='SIGNED_IN') auditLog('sign_in');
+      } else if(event==='SIGNED_OUT' && currentSupaUser) {
+        leaveAccount();
       }
-    }
-    if(!user && event === 'SIGNED_OUT') {
-      // Clear all in-memory data so next user sees clean state
-      dayCache = {}; weightLog = []; savedMeals = []; weekPlan = {};
-      waterLog = { cups:0, unit:'cup', goal:8, date:todayKey() };
-      exLibrary = []; customTasks = []; customNotifs = [];
-      injectPresets(); injectPresetMeals();
-      hiddenSections = ['water']; sectionsOrder = [...DEFAULT_SECTIONS_ORDER];
-      calTarget = 2500; stepsTarget = 10000;
-      DAY_KEYS.forEach(d=>{ weekPlan[d]={rest:false,focus:'',notes:'',exercises:[]}; });
-      renderAll(); renderCalBar(); renderWeightLog(); applyHiddenSections();
-    }
+    },0);
   });
 }

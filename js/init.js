@@ -4,11 +4,13 @@
   // ── Anti-clickjacking: escape if embedded in iframe ──
   if(window.self !== window.top) {
     try { window.top.location = window.self.location; } catch(e) {}
-    document.body.innerHTML = '<p style="font-family:sans-serif;padding:2rem;">⚠️ This page cannot be embedded.</p>';
+    document.addEventListener('DOMContentLoaded', function() {
+      if(document.body) document.body.textContent = 'This page cannot be embedded.';
+    });
   }
   // ── Language init ──
   try {
-    var l = JSON.parse(localStorage.getItem('zn_cfg_lang') || '"ar"');
+    var l = JSON.parse(localStorage.getItem('adaa_v4:guest:zn_cfg_lang') || '"ar"');
     var h = document.documentElement;
     h.setAttribute('lang', l === 'en' ? 'en' : 'ar');
     h.setAttribute('dir',  l === 'en' ? 'ltr' : 'rtl');

@@ -295,8 +295,10 @@ function updateHeaderAvatar(url) {
   const btn = document.getElementById('authHeaderBtn');
   if(!btn) return;
   let el = document.getElementById('headerAvatar');
+  url=safeImageUrl(url);
   if(url) {
-    if(!el) {
+    if(!el || el.tagName!=='IMG') {
+      if(el) el.remove();
       el = document.createElement('img');
       el.id = 'headerAvatar';
       el.setAttribute('referrerpolicy', 'no-referrer');
